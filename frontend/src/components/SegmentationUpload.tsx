@@ -15,11 +15,18 @@ type SegmentationUploadProps = {
     generatedFile?: File | null;
 };
 
+type AnatomicalStructure = {
+    index: number;
+    name: string;
+    sliceIndices: number[];
+};
+
 export default function SegmentationUpload({viewport, generatedFile}: SegmentationUploadProps) {
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState("");
     const [maskVisible, setMaskVisible] = useState(true); 
-    const [currentASSlice, setCurrentASSlice] = useState<{index: number, name: string}[]>([]); 
+    const [stackStructures, setStackStructures] = useState<AnatomicalStructure[]>([]);
+    const [selectedSegment, setSelectedSegment] = useState<number | null>(null);
     const [hoveredLabel, setHoveredLabel] = useState("");
 
     const [tooltipPosition, setTooltipPosition] = useState({x: 0, y: 0});
@@ -30,6 +37,7 @@ export default function SegmentationUpload({viewport, generatedFile}: Segmentati
     const maskImageIds = useRef<string[]>([]);
     // map labelmap numbers to organ names 
     const anatomicalStructures = useRef<Record<number, string>>({});
+    const segmentSliceIndices = useRef<Record<number, number[]>>({});
 
     function clear() {
         segmentationIds.current.forEach((id) =>
@@ -50,19 +58,6 @@ export default function SegmentationUpload({viewport, generatedFile}: Segmentati
     useEffect(() => {
         if (generatedFile) void upload(generatedFile);
     }, [generatedFile]);
-
-    useEffect(() => {
-        viewport.element.addEventListener(
-            CoreEnums.Events.STACK_NEW_IMAGE, 
-            updateAnatomicalStructureList, 
-        );
-        return () => {
-            viewport.element.removeEventListener(
-                CoreEnums.Events.STACK_NEW_IMAGE, 
-                updateAnatomicalStructureList, 
-            );
-        }
-    }, [])
 
     function saveAnatomicalStructureData(data: (SegmentDescription | undefined)[]) {
         anatomicalStructures.current = {};
@@ -86,6 +81,9 @@ export default function SegmentationUpload({viewport, generatedFile}: Segmentati
 
             // clear current data 
             clear();
+            segmentSliceIndices.current = {};
+            setStackStructures([]);
+            setSelectedSegment(null);
 
             // Make the original images' metadata available.
             for (const imageId of imageIds) {
@@ -94,7 +92,7 @@ export default function SegmentationUpload({viewport, generatedFile}: Segmentati
 
             // adapter reads the SEG, matches its frames to the original images, and creates labelmap images.
             // labelmap images store a segment label at each pixel, it is represented that each pixel has a number with meaning (ex. 0=background, 1=liver, 2=heart etc. )
-            const { labelMapImages, segMetadata } = await adaptersSEG.Cornerstone3D.Segmentation
+            const { labelMapImages, segMetadata, segmentsOnFrame } = await adaptersSEG.Cornerstone3D.Segmentation
                 .createFromDICOMSegBuffer(
                     imageIds, 
                     await file.arrayBuffer(), 
@@ -149,8 +147,24 @@ export default function SegmentationUpload({viewport, generatedFile}: Segmentati
             toggleMask(maskVisible);
 
             // from the metadata we get how each value in the labelMap translates to which anatomical structure 
-            saveAnatomicalStructureData(segMetadata.data)
-            updateAnatomicalStructureList();
+            saveAnatomicalStructureData(segMetadata.data);
+            const sliceIndicesBySegment: Record<number, number[]> = {};
+            segmentsOnFrame.forEach((segments, sliceIndex) => {
+                for (const segmentIndex of new Set<number>(segments ?? [])) {
+                    sliceIndicesBySegment[segmentIndex] ??= [];
+                    sliceIndicesBySegment[segmentIndex].push(sliceIndex);
+                }
+            });
+            segmentSliceIndices.current = sliceIndicesBySegment;
+            setStackStructures(
+                Object.entries(sliceIndicesBySegment)
+                    .map(([index, sliceIndices]) => ({
+                        index: Number(index),
+                        name: anatomicalStructures.current[Number(index)] ?? `Segment ${index}`,
+                        sliceIndices,
+                    }))
+                    .sort((a, b) => a.index - b.index)
+            );
 
             viewport.render();
         } catch (error) {
@@ -159,26 +173,6 @@ export default function SegmentationUpload({viewport, generatedFile}: Segmentati
         } finally {
             setLoading(false);
         }
-    }
-
-    function getSegmentOnCurrentSlice(viewportId: string, segmentationId: string) {
-        const maskImageIds = segmentation.getCurrentLabelmapImageIdsForViewport(viewportId, segmentationId) ?? [];
-
-        const present = new Set<number>();
-
-        for (const imageId of maskImageIds) {
-            const image = cache.getImage(imageId);
-            if (!image) continue;
-
-            const pixels = image.getPixelData();
-
-            for (let i = 0; i < pixels.length; i++) {
-                if (pixels[i] !== 0) {
-                    present.add(pixels[i]);
-                }
-            }
-        }
-        return [...present].sort((a, b) => a - b);; 
     }
 
     function toggleMask(visible: boolean) {
@@ -198,19 +192,8 @@ export default function SegmentationUpload({viewport, generatedFile}: Segmentati
         viewport.render();
     }
 
-    function updateAnatomicalStructureList() {
-        const currentIndices = new Set<number>(); 
-
-        for (const id of segmentationIds.current) {
-            for (const index of getSegmentOnCurrentSlice(viewport.id, id)) {
-                currentIndices.add(index); 
-            }
-        }
-        const currentNames = [...currentIndices].map(index => ({index: index, name: anatomicalStructures.current[index]}));
-        setCurrentASSlice(currentNames)
-    }
-
     function showOnlySegment(selectedIndex: number) {
+        setSelectedSegment(selectedIndex);
         for (const segmentationId of segmentationIds.current) {
             // specify that our representation is a labelmap 
             const specifier = {segmentationId, type: Enums.SegmentationRepresentations.Labelmap};
@@ -242,6 +225,19 @@ export default function SegmentationUpload({viewport, generatedFile}: Segmentati
         }
 
         viewport.render();
+
+        const availableSlices = segmentSliceIndices.current[selectedIndex] ?? [];
+        const currentSlice = viewport.getCurrentImageIdIndex();
+        const targetSlice = availableSlices.reduce<number | null>((nearest, sliceIndex) => {
+            if (nearest === null) return sliceIndex;
+            return Math.abs(sliceIndex - currentSlice) < Math.abs(nearest - currentSlice)
+                ? sliceIndex
+                : nearest;
+        }, null);
+
+        if (targetSlice !== null && targetSlice !== currentSlice) {
+            void viewport.setImageIdIndex(targetSlice).then(() => viewport.render());
+        }
     }
 
     // add hover information over anatomical structures 
@@ -368,7 +364,11 @@ export default function SegmentationUpload({viewport, generatedFile}: Segmentati
             </Stack>
             {error && <p role="alert">{error}</p>}
             <p>Hovering: {hoveredLabel}</p>
-            <AnatomicalStructuresList anatomicalStructures={currentASSlice} onStructureSelect={showOnlySegment}/>
+            <AnatomicalStructuresList
+                anatomicalStructures={stackStructures}
+                selectedIndex={selectedSegment}
+                onStructureSelect={showOnlySegment}
+            />
             {hoveredLabel && (
                 <div
                 style={{
