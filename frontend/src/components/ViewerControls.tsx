@@ -1,6 +1,17 @@
 import { useEffect, useState } from "react";
 import {Enums, utilities, type Types} from "@cornerstonejs/core";
-import { Slider, Stack } from "@mui/material";
+import { Button, Slider, Stack } from "@mui/material";
+
+const WINDOW_PRESETS = [
+    { name: "Brain", level: 40, width: 80 },
+    { name: "Stroke / gray–white", level: 40, width: 40 },
+    { name: "Subdural / blood", level: 75, width: 200 },
+    { name: "Lung", level: -600, width: 1500 },
+    { name: "Mediastinum", level: 40, width: 400 },
+    { name: "Abdomen / soft tissue", level: 50, width: 350 },
+    { name: "Liver", level: 100, width: 150 },
+    { name: "Bone", level: 500, width: 3000 },
+];
 
 type Props = {
     viewport: Types.IStackViewport;
@@ -87,6 +98,21 @@ export default function ViewerControls({ viewport }: Props) {
                     applyWindow(window.level, value)
                 }}
             />
+
+            <h3>CT presets</h3>
+            <Stack direction="row" spacing={1} useFlexGap sx={{ maxWidth: 512, flexWrap: "wrap" }}>
+                {WINDOW_PRESETS.map((preset) => (
+                    <Button
+                        key={preset.name}
+                        size="small"
+                        variant="outlined"
+                        onClick={() => applyWindow(preset.level, preset.width)}
+                        aria-label={`${preset.name}: level ${preset.level}, width ${preset.width}`}
+                    >
+                        {preset.name}
+                    </Button>
+                ))}
+            </Stack>
         </Stack>
     );
 }

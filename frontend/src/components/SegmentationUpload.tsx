@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {cache, imageLoader, metaData, type Types, Enums as CoreEnums, utilities} from "@cornerstonejs/core";
 import { segmentation, Enums } from "@cornerstonejs/tools";
 import { adaptersSEG } from "@cornerstonejs/adapters";
-import { List, ListItem, Stack, Switch } from "@mui/material";
+import { Stack, Switch } from "@mui/material";
 import AnatomicalStructuresList from "./AnatomicalStructureViewer";
 
 type SegmentDescription = {
@@ -10,8 +10,14 @@ type SegmentDescription = {
     SegmentLabel?: string;
 };
 
-export default function SegmentationUpload({viewport}: {viewport: Types.IStackViewport}) {
+type SegmentationUploadProps = {
+    viewport: Types.IStackViewport;
+    generatedFile?: File | null;
+};
+
+export default function SegmentationUpload({viewport, generatedFile}: SegmentationUploadProps) {
     const [loading, setLoading] = useState(false);
+    const [error, setError] = useState("");
     const [maskVisible, setMaskVisible] = useState(true); 
     const [currentASSlice, setCurrentASSlice] = useState<{index: number, name: string}[]>([]); 
     const [hoveredLabel, setHoveredLabel] = useState("");
@@ -42,6 +48,10 @@ export default function SegmentationUpload({viewport}: {viewport: Types.IStackVi
     }, []);
 
     useEffect(() => {
+        if (generatedFile) void upload(generatedFile);
+    }, [generatedFile]);
+
+    useEffect(() => {
         viewport.element.addEventListener(
             CoreEnums.Events.STACK_NEW_IMAGE, 
             updateAnatomicalStructureList, 
@@ -69,6 +79,7 @@ export default function SegmentationUpload({viewport}: {viewport: Types.IStackVi
 
     async function upload(file: File) {
         setLoading(true);
+        setError("");
 
         try {
             const imageIds = viewport.getImageIds();
@@ -144,6 +155,7 @@ export default function SegmentationUpload({viewport}: {viewport: Types.IStackVi
             viewport.render();
         } catch (error) {
             console.error("SEG import failed:", error);
+            setError(error instanceof Error ? error.message : "Could not apply the segmentation mask.");
         } finally {
             setLoading(false);
         }
@@ -354,6 +366,7 @@ export default function SegmentationUpload({viewport}: {viewport: Types.IStackVi
                     onChange={() => toggleMask(!maskVisible)}
                 />
             </Stack>
+            {error && <p role="alert">{error}</p>}
             <p>Hovering: {hoveredLabel}</p>
             <AnatomicalStructuresList anatomicalStructures={currentASSlice} onStructureSelect={showOnlySegment}/>
             {hoveredLabel && (

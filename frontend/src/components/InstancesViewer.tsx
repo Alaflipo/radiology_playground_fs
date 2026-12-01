@@ -1,8 +1,7 @@
 
 import { Collapse, List, ListItem, ListItemButton, ListItemText, Paper } from "@mui/material";
 import { styled } from "@mui/material/styles";
-import { useEffect, useState } from "react";
-import type { DicomInstance } from "../DICOM_types";
+import { useState } from "react";
 
 interface ViewerProps {
     instanceIds: string[], 

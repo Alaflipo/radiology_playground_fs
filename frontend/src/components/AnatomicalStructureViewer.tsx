@@ -1,4 +1,4 @@
-import { List, ListItem, ListItemButton, ListItemText, Paper, styled } from "@mui/material"
+import { List, ListItemButton, ListItemText, Paper, styled } from "@mui/material"
 
 interface AnatomicalStructuresListProps {
     anatomicalStructures: {index: number, name: string}[]; 

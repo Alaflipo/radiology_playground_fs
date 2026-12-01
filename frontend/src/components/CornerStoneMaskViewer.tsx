@@ -5,11 +5,6 @@ import { Slider, Stack } from "@mui/material";
 
 const API_URL = "http://localhost:8000";
 
-type StackResponse = {
-    seriesId: string;
-    instanceIds: string[];
-};
-
 type CornerStoneViewerProps = {
     instanceIds: string[]; 
 }

@@ -2,16 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import {Enums, RenderingEngine, type Types} from "@cornerstonejs/core";
 import { initializeCornerstone } from "../cornerstone";
 import { Slider, Stack } from "@mui/material";
-import SegmentationUpload from "./SegmentationUpload";
 import ViewerControls from "./ViewerControls";
-import { viewport } from "@cornerstonejs/tools/utilities";
 
 const API_URL = "http://localhost:8000";
-
-type StackResponse = {
-    seriesId: string;
-    instanceIds: string[];
-};
 
 type CornerStoneViewerProps = {
     instanceIds: string[]; 

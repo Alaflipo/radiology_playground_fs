@@ -10,6 +10,7 @@ function App() {
     
     const [series, setSeries] = useState<DICOMSerie[]>([]); 
     const [loading, setLoading] = useState(false); 
+    const [uploadError, setUploadError] = useState<string | null>(null);
 
     async function fetch_series() {
         const series_data = await fetch(`${API_URL}/api/dicom/series`); 
@@ -23,7 +24,9 @@ function App() {
     }, [])
 
     async function uploadFiles(files: File[]) {
+        if (files.length === 0) return;
         setLoading(true); 
+        setUploadError(null);
 
         let uploaded = 0; 
 
@@ -32,17 +35,21 @@ function App() {
                 const formData = new FormData(); 
                 formData.append("file", file); 
                 
-                // could add something to check if the response is ok 
-                await fetch(`${API_URL}/api/dicom/upload`, {
+                const isZip = file.name.toLowerCase().endsWith('.zip');
+                const response = await fetch(`${API_URL}/api/dicom/${isZip ? 'upload-archive' : 'upload'}`, {
                     method: "POST", 
                     body: formData, 
-                })
+                });
+                if (!response.ok) {
+                    const detail = await response.json().catch(() => null);
+                    throw new Error(detail?.detail ?? `Could not upload ${file.name}.`);
+                }
 
                 uploaded += 1; 
                 console.log(`uploaded ${uploaded} of ${files.length}`); 
             }
         } catch (error) {
-            console.log(`Upload stopped!`); 
+            setUploadError(error instanceof Error ? error.message : 'Upload failed.');
         } finally {
             setLoading(false); 
             fetch_series()
@@ -57,11 +64,15 @@ function App() {
                 <input 
                     type='file'
                     multiple
+                    accept='.dcm,.dicom,application/dicom,.zip,application/zip'
                     disabled={loading}
                     onChange={(event) => {
                         uploadFiles(Array.from(event.target.files ?? []))
+                        event.target.value = '';
                     }}
                 />
+                {loading && <p>Uploading DICOM files…</p>}
+                {uploadError && <p role="alert">{uploadError}</p>}
             </Stack>
 
             <Stack>
