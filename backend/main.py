@@ -1,13 +1,18 @@
 import os 
 import math 
+import tempfile
+import zipfile
 from copy import deepcopy
 from datetime import datetime
 from io import BytesIO
+from pathlib import Path
+from shutil import rmtree
 
 import requests
 from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
+from starlette.background import BackgroundTask
 from pydantic import BaseModel
 
 import numpy as np
@@ -38,7 +43,9 @@ ORTHANC_AUTH = (
     os.environ["ORTHANC_PASSWORD"],
 )
 
-MAX_UPLOAD_BYTES = 100 * 1024 * 1024  # 50 MiB per file
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MiB per upload
+MAX_ARCHIVE_ENTRIES = 5000
+MAX_ARCHIVE_UNCOMPRESSED_BYTES = 1024 * 1024 * 1024
 
 class GreetingRequest(BaseModel): 
     name: str
@@ -158,6 +165,60 @@ def upload_dicom(file: UploadFile):
 
     return response.json()
 
+
+@app.post("/api/dicom/upload-archive")
+def upload_dicom_archive(file: UploadFile):
+    """Upload each DICOM object in a ZIP archive to Orthanc."""
+    try:
+        contents = file.file.read(MAX_UPLOAD_BYTES + 1)
+    finally:
+        file.file.close()
+
+    if not contents:
+        raise HTTPException(400, "The uploaded ZIP file is empty.")
+    if len(contents) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "Select a ZIP file smaller than 100 MiB.")
+
+    try:
+        archive = zipfile.ZipFile(BytesIO(contents))
+    except (zipfile.BadZipFile, OSError):
+        raise HTTPException(400, "The uploaded file is not a valid ZIP archive.")
+
+    with archive:
+        entries = [entry for entry in archive.infolist() if not entry.is_dir()]
+        if len(entries) > MAX_ARCHIVE_ENTRIES:
+            raise HTTPException(413, "The ZIP contains too many files.")
+        if sum(entry.file_size for entry in entries) > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+            raise HTTPException(413, "The uncompressed ZIP contents exceed 1 GiB.")
+
+        uploaded = 0
+        for entry in entries:
+            if entry.file_size > MAX_UPLOAD_BYTES:
+                continue
+            try:
+                dicom_bytes = archive.read(entry)
+                dataset = pydicom.dcmread(BytesIO(dicom_bytes), force=True, stop_before_pixels=True)
+            except (OSError, InvalidDicomError, ValueError, RuntimeError):
+                continue
+
+            # ZIPs often contain metadata files (for example __MACOSX entries).
+            # Require the identifiers needed for an actual DICOM instance.
+            if not getattr(dataset, "SOPClassUID", None) or not getattr(dataset, "SOPInstanceUID", None):
+                continue
+
+            orthanc_request(
+                "POST",
+                "/instances",
+                data=dicom_bytes,
+                headers={"Content-Type": "application/dicom"},
+            )
+            uploaded += 1
+
+    if uploaded == 0:
+        raise HTTPException(400, "No DICOM images were found in the ZIP file.")
+
+    return {"uploaded": uploaded}
+
 @app.get('/api/dicom/series')
 def list_series(): 
     response = orthanc_request(
@@ -169,6 +230,8 @@ def list_series():
     list_series = []
     for series in response.json(): 
         tags = series.get("MainDicomTags", {}); 
+        if tags.get("Modality") == "SEG":
+            continue
         list_series.append({
             "id": series["ID"],
             # the get is simple .get function on objects with an alternative 
@@ -297,7 +360,6 @@ def download_series(series_id: str):
         "GET",
         f"/series/{series_id}/archive",
     )
-
     return Response(
         content=response.content,
         media_type="application/zip",
@@ -305,6 +367,119 @@ def download_series(series_id: str):
             "Content-Disposition":
                 f'attachment; filename="series-{series_id}.zip"'
         },
+    )
+
+
+SEGMENTATION_METADATA_ID = "1024"
+
+
+def get_saved_segmentation_id(series_id: str) -> str | None:
+    try:
+        response = orthanc_request(
+            "GET",
+            f"/series/{series_id}/metadata/{SEGMENTATION_METADATA_ID}",
+        )
+    except HTTPException as error:
+        if error.status_code == 404:
+            return None
+        raise
+    return response.text.strip() or None
+
+
+@app.get("/api/dicom/series/{series_id}/segmentation")
+def get_series_segmentation(series_id: str):
+    segmentation_id = get_saved_segmentation_id(series_id)
+    if not segmentation_id:
+        raise HTTPException(404, "This series has no saved segmentation.")
+
+    response = orthanc_request("GET", f"/instances/{segmentation_id}/file")
+    return Response(content=response.content, media_type="application/dicom")
+
+
+@app.post("/api/dicom/series/{series_id}/segment")
+def segment_series(series_id: str):
+    """Run TotalSegmentator's default CT task and return a DICOM SEG mask."""
+    previous_segmentation_id = get_saved_segmentation_id(series_id)
+    archive_response = orthanc_request("GET", f"/series/{series_id}/archive")
+    work_dir = Path(tempfile.mkdtemp(prefix="totalsegmentator-"))
+    input_series = work_dir / "dicom-series"
+    output_mask = work_dir / "mask.dcm"
+    input_series.mkdir()
+
+    try:
+        with zipfile.ZipFile(BytesIO(archive_response.content)) as archive:
+            dicom_entries = [entry for entry in archive.infolist() if not entry.is_dir()]
+            for index, entry in enumerate(dicom_entries):
+                # Flatten the archive into a plain DICOM folder and use generated
+                # filenames so archive paths cannot escape the work directory.
+                suffix = Path(entry.filename).suffix or ".dcm"
+                (input_series / f"{index:06d}{suffix}").write_bytes(archive.read(entry))
+    except (zipfile.BadZipFile, OSError, RuntimeError) as error:
+        rmtree(work_dir, ignore_errors=True)
+        raise HTTPException(422, "Orthanc returned an invalid DICOM series archive.") from error
+
+    if not any(input_series.iterdir()):
+        rmtree(work_dir, ignore_errors=True)
+        raise HTTPException(422, "This DICOM series contains no files.")
+
+    try:
+        from totalsegmentator.python_api import totalsegmentator
+        import torch
+
+        # Docker runs this backend on Linux, where Apple MPS is unavailable.
+        # Keep MPS available when the backend is run natively on Apple Silicon.
+        mps_backend = getattr(torch.backends, "mps", None)
+        device = "mps" if mps_backend and mps_backend.is_available() else "cpu"
+
+        totalsegmentator(
+            input=str(input_series),
+            output=str(output_mask),
+            ml=False,
+            task="total",
+            output_type="dicom_seg",
+            fast=True,
+            device=device,
+            nr_thr_resamp=2,
+            nr_thr_saving=2,
+        )
+        if not output_mask.is_file():
+            raise RuntimeError("TotalSegmentator completed without creating a mask.")
+
+        stored_segmentation = orthanc_request(
+            "POST",
+            "/instances",
+            data=output_mask.read_bytes(),
+            headers={"Content-Type": "application/dicom"},
+        ).json()
+        segmentation_id = stored_segmentation.get("ID")
+        if not segmentation_id:
+            raise RuntimeError("Orthanc stored the segmentation without returning its ID.")
+
+        orthanc_request(
+            "PUT",
+            f"/series/{series_id}/metadata/{SEGMENTATION_METADATA_ID}",
+            data=segmentation_id,
+            headers={"Content-Type": "text/plain"},
+        )
+
+        if previous_segmentation_id and previous_segmentation_id != segmentation_id:
+            try:
+                orthanc_request("DELETE", f"/instances/{previous_segmentation_id}")
+            except HTTPException:
+                # The new mask is already linked and saved; cleanup is best effort.
+                pass
+    except ImportError:
+        rmtree(work_dir, ignore_errors=True)
+        raise HTTPException(503, "TotalSegmentator is not installed in the backend.")
+    except Exception as error:
+        rmtree(work_dir, ignore_errors=True)
+        raise HTTPException(500, f"Segmentation failed: {error}") from error
+
+    return FileResponse(
+        output_mask,
+        media_type="application/dicom",
+        filename=f"series-{series_id}-totalsegmentator-seg.dcm",
+        background=BackgroundTask(rmtree, work_dir, ignore_errors=True),
     )
 
 def get_functional_group(seg, frame, sequence_name):

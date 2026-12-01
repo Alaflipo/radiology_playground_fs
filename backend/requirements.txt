@@ -4,3 +4,5 @@ requests
 python-multipart
 pydicom>=3.0.2,<4
 numpy
+TotalSegmentator
+highdicom
