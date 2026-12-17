@@ -6,6 +6,7 @@ import { type Types } from "@cornerstonejs/core";
 import { useEffect, useState } from "react";
 import type { StackResponse } from "../DICOM_types";
 import SegmentationUpload from "../components/SegmentationUpload";
+import StackPositionBar from "../components/StackPositionBar";
 
 const API_URL = "http://localhost:8000";
 
@@ -18,6 +19,8 @@ export default function StackView() {
     const [segmenting, setSegmenting] = useState(false);
     const [segmentError, setSegmentError] = useState("");
     const [generatedMask, setGeneratedMask] = useState<File | null>(null);
+    const [selectedSliceIndices, setSelectedSliceIndices] = useState<number[]>([]);
+    const [selectedStructureColor, setSelectedStructureColor] = useState<string | null>(null);
 
     useEffect(() => {
         let cancelled = false;
@@ -27,6 +30,8 @@ export default function StackView() {
                 if (!seriesId) return; 
                 setSegmentError("");
                 setGeneratedMask(null);
+                setSelectedSliceIndices([]);
+                setSelectedStructureColor(null);
                 setInstanceIds([]);
                 const response = await fetch(`${API_URL}/api/dicom/series/${encodeURIComponent(seriesId)}/stack`); 
                 if (!response.ok) throw new Error("Could not load this DICOM series.");
@@ -100,10 +105,26 @@ export default function StackView() {
             {seriesId && 
                 <Stack direction="row" spacing={2}>
                     <InstancesViewer instanceIds={instanceIds}/>
-                    <Stack direction={'column'}>
+                    <Stack direction="row" spacing={1} sx={{ alignItems: "flex-start" }}>
                         <CornerStoneViewer instanceIds={instanceIds} setViewport={setViewport}/>
+                        {viewport && (
+                            <StackPositionBar
+                                viewport={viewport}
+                                selectedSliceIndices={selectedSliceIndices}
+                                selectedStructureColor={selectedStructureColor}
+                            />
+                        )}
                     </Stack>
-                    {viewport && <SegmentationUpload viewport={viewport} generatedFile={generatedMask}/>}
+                    {viewport && (
+                        <SegmentationUpload
+                            viewport={viewport}
+                            generatedFile={generatedMask}
+                            onStructureSelect={(sliceIndices, color) => {
+                                setSelectedSliceIndices(sliceIndices);
+                                setSelectedStructureColor(color);
+                            }}
+                        />
+                    )}
                 </Stack>
             }
         </div>

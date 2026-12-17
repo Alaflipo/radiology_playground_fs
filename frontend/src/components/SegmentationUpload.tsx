@@ -13,6 +13,7 @@ type SegmentDescription = {
 type SegmentationUploadProps = {
     viewport: Types.IStackViewport;
     generatedFile?: File | null;
+    onStructureSelect?: (sliceIndices: number[], color: string | null) => void;
 };
 
 type AnatomicalStructure = {
@@ -21,7 +22,7 @@ type AnatomicalStructure = {
     sliceIndices: number[];
 };
 
-export default function SegmentationUpload({viewport, generatedFile}: SegmentationUploadProps) {
+export default function SegmentationUpload({viewport, generatedFile, onStructureSelect}: SegmentationUploadProps) {
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState("");
     const [maskVisible, setMaskVisible] = useState(true); 
@@ -84,6 +85,7 @@ export default function SegmentationUpload({viewport, generatedFile}: Segmentati
             segmentSliceIndices.current = {};
             setStackStructures([]);
             setSelectedSegment(null);
+            onStructureSelect?.([], null);
 
             // Make the original images' metadata available.
             for (const imageId of imageIds) {
@@ -194,6 +196,17 @@ export default function SegmentationUpload({viewport, generatedFile}: Segmentati
 
     function showOnlySegment(selectedIndex: number) {
         setSelectedSegment(selectedIndex);
+        const segmentColor = segmentationIds.current.length
+            ? segmentation.config.color.getSegmentIndexColor(
+                viewport.id,
+                segmentationIds.current[0],
+                selectedIndex,
+            )
+            : null;
+        const color = segmentColor
+            ? `rgba(${segmentColor[0]}, ${segmentColor[1]}, ${segmentColor[2]}, ${segmentColor[3] / 255})`
+            : null;
+        onStructureSelect?.(segmentSliceIndices.current[selectedIndex] ?? [], color);
         for (const segmentationId of segmentationIds.current) {
             // specify that our representation is a labelmap 
             const specifier = {segmentationId, type: Enums.SegmentationRepresentations.Labelmap};
